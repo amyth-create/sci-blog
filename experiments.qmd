@@ -1,0 +1,15 @@
+---
+title: "Experiments"
+subtitle: "Posts that carry a dataset under `data/`"
+listing:
+  contents: posts
+  include:
+    categories: "experiment"
+  sort: "date desc"
+  type: table
+  fields: [date, title, categories]
+  date-format: "YYYY-MM-DD"
+  table-hover: true
+page-layout: full
+toc: false
+---

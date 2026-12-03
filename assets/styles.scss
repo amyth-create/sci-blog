@@ -1,0 +1,25 @@
+/*-- scss:defaults --*/
+$font-family-sans-serif: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+$font-family-monospace: "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+$font-size-root: 16px;
+$body-color: #1f2328;
+$link-color: #0b5fa5;
+$code-block-bg: #f6f8fa;
+$code-block-border-left: 3px solid #0b5fa5;
+
+/*-- scss:rules --*/
+// Tighter reading measure for prose
+main.content { max-width: 50rem; }
+
+// Data / results tables: numeric columns right-aligned, compact
+table.table { font-variant-numeric: tabular-nums; }
+table.table td.num, table.table th.num { text-align: right; }
+
+// Figure captions
+figcaption { color: #57606a; font-size: 0.9rem; }
+
+// Callout used for experiment metadata blocks
+.callout.callout-style-default.callout-note > .callout-header { font-weight: 600; }
+
+// Listing cards: show categories as small pills
+.quarto-listing .listing-categories .listing-category { font-size: 0.75rem; }

@@ -1,0 +1,10 @@
+---
+title: "{{TITLE}}"
+description: "One-sentence summary."
+date: {{DATE}}
+categories: [thought]
+draft: true
+---
+
+Start writing. Cite with `[@key]` from `references.bib`; equations with `$...$`
+inline or `$$...$$` display; cross-reference figures as `@fig-name`.

@@ -1,0 +1,22 @@
+---
+title: "Lab Notebook"
+subtitle: "Thoughts, experiments and data"
+listing:
+  id: all-posts
+  contents: posts
+  sort: "date desc"
+  type: default
+  categories: numbered
+  feed:
+    items: 50
+  fields: [date, title, description, categories, reading-time]
+  date-format: "YYYY-MM-DD"
+  filter-ui: true
+  sort-ui: [date, title]
+page-layout: full
+title-block-banner: false
+toc: false
+---
+
+:::{#all-posts}
+:::

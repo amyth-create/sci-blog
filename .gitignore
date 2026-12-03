@@ -1,0 +1,16 @@
+# Quarto build outputs
+/_site/
+/.quarto/
+# Python
+__pycache__/
+.ipynb_checkpoints/
+.venv/
+venv/
+*.pyc
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+**/*.quarto_ipynb

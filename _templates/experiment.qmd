@@ -1,0 +1,67 @@
+---
+title: "{{TITLE}}"
+description: "One-sentence summary of what was measured and the headline number."
+date: {{DATE}}
+categories: [experiment]
+draft: true
+---
+
+::: {.callout-note}
+## Record
+| | |
+|---|---|
+| **Run ID** | {{RUN_ID}} |
+| **Operator** | |
+| **Instrument / method** | |
+| **Status** | in progress |
+| **Data** | [`data/`](data/) · see `data/README.md` |
+:::
+
+## Objective
+
+What question does this run answer? One or two sentences.
+
+## Hypothesis
+
+Expected outcome, with a number if possible.
+
+## Setup
+
+| Parameter | Value |
+|---|---|
+| Sample | |
+| Conditions | |
+| Replicates | |
+| Analysis | |
+
+## Raw data
+
+```{python}
+#| label: load
+import pandas as pd
+df = pd.read_csv("data/measurements.csv")
+df.describe().round(3)
+```
+
+```{python}
+#| label: fig-raw
+#| fig-cap: "Raw data."
+import matplotlib.pyplot as plt
+fig, ax = plt.subplots()
+ax.plot(df.iloc[:, 0], df.iloc[:, 1], "o", ms=4)
+ax.set(xlabel=df.columns[0], ylabel=df.columns[1])
+ax.grid(alpha=0.3)
+plt.show()
+```
+
+## Analysis
+
+Model, fitting procedure, how uncertainties were obtained.
+
+## Result
+
+Headline number with uncertainty and units. Compare to the hypothesis.
+
+## Next steps
+
+- 

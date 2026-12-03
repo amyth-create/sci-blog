@@ -1,0 +1,20 @@
+---
+title: "About"
+toc: false
+---
+
+This is a public lab notebook. Each post is one of two kinds:
+
+| Kind | Purpose | Ships with |
+|---|---|---|
+| **experiment** | A dated record of a measurement or run | `data/` folder with raw files, analysis code, figures |
+| **thought** | Reasoning, reading notes, open questions | Text, equations, references |
+
+**Reproducibility.** Every figure on this site is generated from the data files
+committed next to the post. Click "Code" on any figure to see how it was made,
+or download the raw files from the post's data table.
+
+**Licence.** Text and data: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Code: MIT.
+
+**Contact.** Open an issue on the [GitHub repository](https://github.com/amyth-create/sci-blog).

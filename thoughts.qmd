@@ -1,0 +1,14 @@
+---
+title: "Thoughts"
+subtitle: "Notes, ideas and reading"
+listing:
+  contents: posts
+  include:
+    categories: "thought"
+  sort: "date desc"
+  type: default
+  fields: [date, title, description, reading-time]
+  date-format: "YYYY-MM-DD"
+page-layout: full
+toc: false
+---

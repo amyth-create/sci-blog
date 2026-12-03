@@ -1,0 +1,68 @@
+project:
+  type: website
+  output-dir: _site
+  preview:
+    port: 4200
+    browser: false
+
+website:
+  title: "Lab Notebook"
+  description: "Thoughts, experiments and data."
+  # Needed for the RSS feed and social cards. Change to match your repo:
+  # https://<user>.github.io/<repo>  (project site)  or  https://<user>.github.io (user site)
+  site-url: "https://amyth-create.github.io/sci-blog"
+  repo-url: "https://github.com/amyth-create/sci-blog"
+  repo-actions: [edit, issue]
+  favicon: assets/favicon.svg
+  search:
+    location: navbar
+    type: overlay
+  navbar:
+    left:
+      - text: "Posts"
+        href: index.qmd
+      - text: "Experiments"
+        href: experiments.qmd
+      - text: "Thoughts"
+        href: thoughts.qmd
+      - about.qmd
+    right:
+      - icon: rss
+        href: index.xml
+      - icon: github
+        href: "https://github.com/amyth-create/sci-blog"
+  page-footer:
+    left: "Content and data: CC BY 4.0 · Code: MIT"
+    right: "Built with [Quarto](https://quarto.org)"
+
+format:
+  html:
+    theme:
+      light: [cosmo, assets/styles.scss]
+    toc: true
+    toc-depth: 3
+    number-sections: false
+    code-fold: true
+    code-tools: true
+    code-copy: true
+    code-overflow: wrap
+    html-math-method: mathjax
+    fig-width: 7
+    fig-height: 4.2
+    fig-dpi: 150
+    fig-format: svg
+    df-print: kable
+    link-external-newwindow: true
+    smooth-scroll: true
+
+execute:
+  # Cache executed outputs in _freeze/ and commit them. CI re-executes a post
+  # only when its source changed and no frozen output exists.
+  freeze: auto
+  echo: true
+  warning: false
+  message: false
+
+bibliography: references.bib
+csl: assets/american-chemical-society.csl
+citation-location: document

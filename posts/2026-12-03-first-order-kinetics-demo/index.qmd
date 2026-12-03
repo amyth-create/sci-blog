@@ -1,0 +1,144 @@
+---
+title: "Demo: fitting first-order kinetics to three replicate runs"
+description: "Template experiment post. Synthetic decay data, non-linear least-squares fit, parameter uncertainties, residual check."
+date: 2026-12-03
+categories: [experiment, kinetics, template]
+image: thumbnail.svg
+---
+
+::: {.callout-note collapse="false"}
+## Record
+| | |
+|---|---|
+| **Run ID** | DEMO-001 |
+| **Operator** | amyth-create |
+| **Instrument** | none (synthetic data) |
+| **Status** | complete |
+| **Data** | [`data/decay_runs.csv`](data/decay_runs.csv) · [`data/README.md`](data/README.md) |
+:::
+
+## Objective
+
+Estimate the first-order rate constant $k$ and its uncertainty from three replicate
+concentration-vs-time series, and check whether a first-order model is adequate.
+
+## Hypothesis
+
+Concentration follows $C(t) = C_0 e^{-kt}$ with a half-life near 30 min
+($k \approx 0.023\ \text{min}^{-1}$).
+
+## Setup
+
+| Parameter | Value |
+|---|---|
+| Time range | 0–120 min, 5 min steps |
+| Replicates | 3 |
+| Noise model (synthetic) | Gaussian, σ = 0.12 mM |
+| Analysis | `scipy.optimize.curve_fit`, unweighted |
+
+## Raw data
+
+```{python}
+#| label: load
+import pandas as pd
+df = pd.read_csv("data/decay_runs.csv")
+df.groupby("run").agg(n=("time_min", "size"),
+                      t_min=("time_min", "min"),
+                      t_max=("time_min", "max"),
+                      C_first=("conc_mM", "first"),
+                      C_last=("conc_mM", "last")).round(3)
+```
+
+```{python}
+#| label: fig-raw
+#| fig-cap: "Concentration vs. time for the three replicate runs. Points are measurements; no model shown."
+import matplotlib.pyplot as plt
+fig, ax = plt.subplots()
+for run, g in df.groupby("run"):
+    ax.plot(g.time_min, g.conc_mM, "o", ms=4, label=f"run {run}")
+ax.set(xlabel="time / min", ylabel="concentration / mM")
+ax.legend(frameon=False)
+ax.grid(alpha=0.3)
+plt.show()
+```
+
+## Analysis
+
+Fit @eq-first-order to each run independently, then report the mean and standard
+deviation across runs. Per-run standard errors come from the covariance matrix.
+
+$$
+C(t) = C_0 \, e^{-kt}
+$$ {#eq-first-order}
+
+```{python}
+#| label: fit
+import numpy as np
+from scipy.optimize import curve_fit
+
+def model(t, C0, k):
+    return C0 * np.exp(-k * t)
+
+rows = []
+for run, g in df.groupby("run"):
+    popt, pcov = curve_fit(model, g.time_min, g.conc_mM, p0=(10, 0.02))
+    perr = np.sqrt(np.diag(pcov))
+    resid = g.conc_mM - model(g.time_min, *popt)
+    rows.append(dict(run=run, C0_mM=popt[0], C0_se=perr[0],
+                     k_per_min=popt[1], k_se=perr[1],
+                     t_half_min=np.log(2)/popt[1],
+                     rmse_mM=np.sqrt(np.mean(resid**2))))
+fits = pd.DataFrame(rows)
+fits.set_index("run").round(4)
+```
+
+```{python}
+#| label: summary
+k_mean, k_sd = fits.k_per_min.mean(), fits.k_per_min.std(ddof=1)
+th_mean, th_sd = fits.t_half_min.mean(), fits.t_half_min.std(ddof=1)
+summary = pd.DataFrame({
+    "quantity": ["k / min⁻¹", "t½ / min", "C₀ / mM", "RMSE / mM"],
+    "mean": [k_mean, th_mean, fits.C0_mM.mean(), fits.rmse_mM.mean()],
+    "sd (n=3)": [k_sd, th_sd, fits.C0_mM.std(ddof=1), fits.rmse_mM.std(ddof=1)],
+})
+summary.set_index("quantity").round(4)
+```
+
+```{python}
+#| label: fig-fit
+#| fig-cap: "Pooled data with the mean fitted model (solid) and residuals. Residuals show no systematic trend, so a first-order model is adequate at this noise level."
+fig, (ax1, ax2) = plt.subplots(2, 1, sharex=True, figsize=(7, 5.5),
+                               gridspec_kw=dict(height_ratios=[3, 1], hspace=0.08))
+tt = np.linspace(0, 120, 200)
+for run, g in df.groupby("run"):
+    ax1.plot(g.time_min, g.conc_mM, "o", ms=4, alpha=0.7, label=f"run {run}")
+    ax2.plot(g.time_min, g.conc_mM - model(g.time_min, fits.C0_mM.mean(), k_mean), "o", ms=3, alpha=0.7)
+ax1.plot(tt, model(tt, fits.C0_mM.mean(), k_mean), "k-", lw=1.5,
+         label=f"fit: k = {k_mean:.4f} ± {k_sd:.4f} min⁻¹")
+ax1.set(ylabel="concentration / mM"); ax1.legend(frameon=False); ax1.grid(alpha=0.3)
+ax2.axhline(0, color="k", lw=0.8); ax2.set(xlabel="time / min", ylabel="residual / mM"); ax2.grid(alpha=0.3)
+fig.savefig("thumbnail.svg", bbox_inches="tight")
+plt.show()
+```
+
+## Result
+
+```{python}
+#| echo: false
+#| output: asis
+print(f"**k = {k_mean:.4f} ± {k_sd:.4f} min⁻¹** (mean ± SD, n = 3), "
+      f"**t½ = {th_mean:.1f} ± {th_sd:.1f} min**. "
+      f"True values used to generate the data: k = 0.0231 min⁻¹, t½ = 30.0 min.")
+```
+
+The fitted rate constant recovers the generating value within one standard
+deviation. Residuals (@fig-fit, lower panel) are structureless with RMSE close to
+the injected noise, so there is no evidence for a second process.
+
+## Next steps
+
+- Replace `data/decay_runs.csv` with a real instrument export; keep the column names.
+- If the instrument reports per-point uncertainties, pass `sigma=` to `curve_fit`
+  and set `absolute_sigma=True`.
+- For comparison across posts, keep `k_per_min` and `t_half_min` as the reported
+  quantities.

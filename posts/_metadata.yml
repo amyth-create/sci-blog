@@ -1,0 +1,11 @@
+# Applies to every post under posts/
+author: "amyth-create"
+title-block-banner: false
+date-format: "YYYY-MM-DD"
+comments: false
+citation: true
+appendix-style: default
+format:
+  html:
+    code-fold: true
+    code-summary: "Code"
