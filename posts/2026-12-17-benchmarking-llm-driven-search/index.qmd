@@ -484,10 +484,13 @@ tall as the tallest peak in the file.
 
 : Peak picking from the raw export. {#tbl-peaks}
 
-The two do not disagree at random. The largest gaps are on runs where peaks
-fuse. In one, the model reports three peaks that `scipy`'s rule drops. In
-another, `scipy` splits a broad late hump into about a dozen peaks where the
-model reports one.
+![Six of the 113 runs, on a logarithmic signal axis. Blue ticks above each trace are the peaks the model reported, orange ticks below are `scipy`'s. Top row: both find the same peaks. Middle row: the model counts more. Bottom row: `scipy` counts more.](figures/peaks_gallery.png){#fig-peaks}
+
+The two do not disagree at random. @fig-peaks shows the pattern: they agree
+on separated peaks and differ where peaks fuse. In the middle row the model
+reports small shoulders and late ladder members that `scipy`'s rule drops. In
+the bottom-left run, `scipy` splits a broad late hump into about a dozen peaks
+where the model reports one.
 
 ## Comparing models
 
@@ -509,6 +512,20 @@ How much the model reasons matters as much as when it was released. `gpt-5.4`
 as deployed needs a median of 10.5 injections. The same model with reasoning
 set to medium needs 3, and finds the optimum within 10 injections in every
 campaign. `gpt-5.1` goes from 14 to 5 the same way.
+
+For the reading test, one file shows what the differences look like.
+@fig-method53 gives the same export to every model that reasons before it
+answers.
+
+![One export read by fifteen models, against `scipy`'s 18 peaks. Top: the whole run and its crowded stretch from 6.5 to 14.2 min. Each row below is one model: a blue tick is a reported peak on a `scipy` apex, an orange tick is a reported peak where `scipy` has none, and a grey cross is a `scipy` apex the model left out. The columns on the right give the model's peak count, its last peak, the score it computed and the label it gave the separation.](figures/method53_models.png){#fig-method53}
+
+Eight of the fifteen report all 18 peaks, each on a `scipy` apex. Three stop
+at about 13.5 min and miss the late peak at 22.14 min. That one omission
+matters more than it looks: with no late peak there is no time penalty, so
+those three score the run 0.75 to 0.80 and call it good or excellent, where
+the true score is 0.31. And the eight that agree on every peak still split on
+the verdict, four calling the separation fair and four poor. Finding the peaks
+is closer to solved than judging them.
 
 ![Reading the raw export of all 113 runs, by model, scored against `scipy`'s peak table. Top: files where the peak count is exactly right. Middle: share of `scipy`'s peaks found at the right time. Bottom: how well the model's own score ranks the runs, against the true score (1.0 is perfect agreement).](figures/reading_by_release.png){#fig-reading-models}
 
