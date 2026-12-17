@@ -1,16 +1,17 @@
 ---
 title: "Benchmarking LLM-driven search"
-description: "Random search, Bayesian optimisation and a language model each get 25 experiments to find a chromatography method. The model that reads the whole result finds the optimum in a median of 1 to 6 experiments. The rest of the post is the controls."
+subtitle: "Using LLMs for HPLC method development"
+description: "Random search, Bayesian optimisation and a language model start from the same eight experiments and get 17 more to find a chromatography method. Then the language model is asked to do it with no head start at all."
 date: 2026-12-17
 categories: [experiment, benchmark, llm, bayesian-optimisation, chromatography]
-image: figures/cold_start.png
+image: figures/warm_start.png
 lightbox: true
 ---
 
 ::: {.callout-note collapse="false"}
 ## Record
 | | |
-|---|---|
+|:---|:---|
 | **Run ID** | EXP-20261217 |
 | **Operator** | amyth-create |
 | **Instrument** | none (deterministic HPLC gradient simulator) |
@@ -18,469 +19,551 @@ lightbox: true
 | **Data** | [`data/campaign_summary.csv`](data/campaign_summary.csv) · [`data/README.md`](data/README.md) · full runs in [gradient-llm](https://github.com/amyth-create/gradient-llm) |
 :::
 
-Some experiments are expensive enough that you count them. Developing a
-separation method on a liquid chromatograph is one: every guess is an injection,
-and an injection can occupy the instrument for most of an hour. So the question
-"which method should I try next?" is a search problem with a small budget.
-
-I gave three search strategies the same budget of 25 injections on the same
-simulated instrument: random search, Bayesian optimisation, and a large language
-model (LLM) that is shown the result of each run the way a chromatographer would
-see it. This post describes the benchmark, what came out of it, and the controls
-I ran to find out whether the result holds up.
+Developing a separation method on a liquid chromatograph (HPLC) is a search
+where every guess costs an experiment. Each guess is an injection, and an
+injection can occupy the instrument for most of an hour. This post asks
+whether a large language model (LLM) can run that search, and measures it
+against the standard tools on a benchmark where the right answer is known.
 
 ::: {.callout-tip}
 ## In brief
 
-- On three simulated mixtures, 50 campaigns each, the LLM search found the
-  optimum in **every campaign**, at a median of **1, 6 and 4 injections**.
-  Bayesian optimisation found it within 25 injections in 98 %, 84 % and 40 % of
-  campaigns; random search in 80 %, 42 % and 8 %.
-- Handed the same eight random starting observations as Bayesian optimisation,
-  the LLM still found the optimum in all 150 campaigns, a median of 1 to 3.5
-  injections after it took over.
-- On two mixtures of 21 and 22 real compounds it found the optimum in 10 of 10
-  campaigns each. Bayesian optimisation managed 1 of 10, random search 0 of 10.
-- The result survives deleting the chemistry from the prompt, three freshly
-  generated mixtures and a table roughened with measurement noise. It holds on a
-  second model too, at more than twice the number of injections.
-- The comparison is not like for like, and that is the point. Bayesian
-  optimisation reads one number per experiment. The LLM reads the whole result.
-  The benchmark measures what the rest of the result is worth.
-- Everything here ran on a simulator. No real instrument was used.
+- **Same start.** Three searches were given the same eight random experiments
+  and 17 more of their own. On the hardest simulated mixture, Bayesian
+  optimisation then found the optimum in 20 of 50 campaigns. The LLM found it
+  in 50 of 50, a median of two injections after it took over.
+- **No start.** The LLM does not need the head start. From a blank page it
+  found the optimum in every campaign at a median of 1, 6 and 4 injections on
+  the easy, medium and hard mixtures.
+- **Real compounds.** On two mixtures of 21 and 22 measured compounds it found
+  the optimum in 10 of 10 campaigns each, against 1 of 10 for Bayesian
+  optimisation and 0 of 10 for random search.
+- **The model matters more than the prompt.** Deleting the chemistry from the
+  prompt cost at most one injection. Swapping the model cost about six.
+- **It can read the instrument's file.** Given the raw detector export instead
+  of a tidy peak table, the model found 95 % of the peaks a conventional peak
+  finder finds.
+- Everything here ran on a simulator. The real instrument is next.
 :::
 
-## The problem: four knobs and an expensive experiment
+## The idea
 
-A liquid chromatograph (HPLC) pumps a dissolved mixture through a column packed
-with fine particles. Compounds that stick to the packing more strongly travel
-more slowly, so the mixture leaves the column spread out in time. A detector at
-the outlet records a peak as each compound passes. The record is the
-chromatogram (@fig-chromatogram).
+The usual tools for this job are black-box optimisers: simplex, genetic
+algorithms, Bayesian optimisation. They treat the instrument as a function
+that takes a method and returns one number. They never see which pair of
+compounds is the problem, or why. The chemistry is thrown away.
 
-If two compounds leave together, their peaks overlap and neither can be
-measured. Method development is the job of choosing conditions under which
-every peak stands alone, in as short a run as possible.
+Chemists are good at method development for the opposite reason. They read the
+chromatogram and they know the theory. But that skill is hard to hand over to
+software, and it does not scale.
 
-![What a good result looks like: the hard mixture of this study at the best method the LLM search found (solvent from 5 % to 80 % organic over 10 min, 55 °C). Ten compounds, ten separate peaks, the last one out at 7.6 min.](figures/chromatogram_hard.png){#fig-chromatogram}
+So there is a gap. On one side are optimisers that are economical with
+experiments and blind to chemistry. On the other are chemists who use the
+chemistry and cannot be copied. This project tests whether an LLM can sit in
+between: an automated search that reads the result and reasons from theory.
 
-In gradient elution the solvent is made stronger during the run, which pushes
-the slow compounds out sooner. A method in this study is four numbers:
+There is a second gap, at the input. A real instrument hands over a raw
+detector trace, a long file of numbers. Machine-learning methods need that
+trace preprocessed into features (peak positions, widths, areas) before they
+can use it. The second half of this post tests whether the LLM can read the
+output file directly.
+
+## Simulator data to play with
+
+Running 50 repeated campaigns on a real instrument is not practical. So I built
+a deterministic HPLC simulator and precomputed every method on a grid for each
+sample. The result is a benchmark with a known optimum that any search
+strategy can be run against.
+
+A **method** here is four numbers:
 
 | symbol | what it is | allowed range |
-|---|---|---|
-| $\varphi_0$ | fraction of organic solvent at the start | 0.05 to 0.60 |
+|:---|:---|:---|
+| $\varphi_0$ | fraction of organic solvent at the start of the run | 0.05 to 0.60 |
 | $\varphi_1$ | fraction of organic solvent at the end | up to 0.95, at least 0.10 above $\varphi_0$ |
-| $t_G$ | time over which the solvent changes | 2 to 40 min |
+| $t_G$ | time over which the solvent changes (the gradient time) | 2 to 40 min |
 | $T$ | column temperature | 25 to 60 °C |
 
 : The four variables of a method. {#tbl-method}
 
-One evaluation of a method is one **injection**. A **campaign** is 25
-injections on one mixture.
+The simulator follows the standard model of reversed-phase retention, the
+linear-solvent-strength model [@snyder2007gradient] with a temperature term.
+It turns a method into a time and a width for every compound's peak. On a
+round-number grid that gives **22 080 methods per sample**, stored as a table.
+A search "injects" by asking for one row.
 
-::: {.callout-note}
-## For the machine-learning reader
-
-This is black-box optimisation over a four-dimensional box with an expensive
-objective, the same shape as hyperparameter tuning. The difference that matters
-is what an evaluation returns. It is not a scalar. It is a structured
-observation (a list of peak positions and widths), and the objective is a known
-function of that observation.
-:::
-
-## The score
-
-Each injection is scored with a chromatographic response function (CRF), which
-turns a chromatogram into one number:
+Each row carries a score, the chromatographic response function (CRF):
 
 $$
 \mathrm{CRF} \;=\; \frac{1}{n-1}\sum_{i=1}^{n-1}\min\!\left(\frac{R_i}{1.5},\,1\right)
 \;-\; 0.5\,\max\!\left(0,\ \frac{t_\text{last}-10}{10}\right)
 $$ {#eq-crf}
 
-Here $n$ is the number of compounds, $t_\text{last}$ is the time of the last
-peak in minutes, and $R_i$ is the resolution between neighbouring peaks $i$ and
-$i+1$: the gap between them divided by their combined width,
-$R_i = (t_{i+1}-t_i)\,/\,2(\sigma_i+\sigma_{i+1})$. A resolution of 1.5 is the
-usual threshold for two peaks that are separated down to the baseline.
+$R_i$ is the resolution between neighbouring peaks: the gap between them
+divided by their combined width. At 1.5 two peaks are separated down to the
+baseline. So the first term is the share of neighbouring pairs that are fully
+separated, and the second takes off 0.05 for every minute the run lasts beyond
+ten. The maximum is 1.0: everything resolved, done in ten minutes. A compound
+that has not left the column when data collection stops at 42 min makes a
+*truncated* run, which scores badly.
 
-In words: the first term is the share of neighbouring pairs that are fully
-separated, and the second term takes off 0.05 for every minute the run lasts
-beyond ten. The maximum is 1.0, which means every pair resolved and the last
-peak out within ten minutes. The best method is the shortest fully resolved
-one.
+| sample | compounds | share of grid methods within 1 % of the optimum |
+|:---|---:|---:|
+| easy (generated) | 6 | 5.0 % |
+| medium (generated) | 8 | 2.3 % |
+| hard (generated) | 10 | 0.4 % |
+| hplcsim_beh (measured compounds) | 21 | 0.05 % |
+| hplcsim_sb (measured compounds) | 22 | 0.07 % |
 
-Data collection stops at 42 min. A compound still on the column then counts as
-an unresolved pair and sets $t_\text{last}$ to 42, so the worst possible score
-is −1.6. I call such a run *truncated*.
+: The five samples. Difficulty is the size of the target: on the easy sample one random method in 20 is good, on the hard one, one in 269. {#tbl-samples}
 
-## The test bed
+A **campaign** is 25 injections on one sample. A campaign has *found* the
+optimum when its best score so far is within 1 % of the known optimum.
 
-A benchmark needs two things a real instrument cannot give: the true optimum,
-and many repeats. The main comparison alone is 3 searches × 3 mixtures × 50
-campaigns × 25 injections = 11 250 injections, which would be months of
-instrument time. So the instrument is simulated.
-
-The simulator uses the standard model of reversed-phase retention, the
-linear-solvent-strength model [@snyder2007gradient] with a temperature term.
-For each compound, the retention factor $k$ follows
-
-$$
-\log_{10} k \;=\; \log k_w \;-\; S\,\varphi \;+\; \Delta H\left(\frac{1}{T_\text{ref}}-\frac{1}{T}\right)
-$$ {#eq-lss}
-
-so three hidden numbers per compound ($\log k_w$, $S$, $\Delta H$) define a
-mixture. The simulator turns a method into a retention time and a peak width
-for every compound, and @eq-crf turns those into a score. It is deterministic:
-the same method always gives the same result.
-
-For each mixture the simulator was run once on every method of a round-number
-grid (solvent fractions in steps of 0.05, $t_G$ in steps of 2 min, $T$ in steps
-of 5 °C). That gives a table of **22 080 methods per mixture**. A search
-"injects" by asking for one row of the table. No search ever sees the compound
-parameters, the optimum, or a row it has not paid for.
-
-| mixture | compounds | how it was built | grid methods within 1 % of the optimum |
-|---|---:|---|---:|
-| easy | 6 | all compounds well apart | 1 112 (5.0 %) |
-| medium | 8 | two near-identical pairs | 500 (2.3 %) |
-| hard | 10 | three near-identical pairs, one very early and one very late compound | 82 (0.4 %) |
-| real, BEH column | 21 | measured compounds, Waters Acquity BEH C18 | 11 (0.05 %) |
-| real, SB column | 22 | measured compounds, Agilent Zorbax SB-C18 | 15 (0.07 %) |
-
-: The five mixtures. The three generated ones reach a CRF of 1.0. The two built from real compounds top out at 0.942 and 0.945. {#tbl-mixtures}
-
-Difficulty here is the size of the target, not its height. All three generated
-mixtures can reach 1.0. On the easy one a random method is good once in 20
-draws, on the hard one once in 269.
-
-The two real mixtures come from the compound library of the HPLC Simulator
-[@boswell2013hplc], which holds retention measurements on two columns. Each
-compound's measured behaviour was fitted to the three parameters of @eq-lss
-and then run through the same pipeline.
-
-![The hard mixture's landscape. Each panel shows two of the four variables, and a cell's colour is the best score reachable with those two values over the other two. The star is the optimum. This view is optimistic: a dark cell only says that some method with those two values is good. Of 22 080 methods, 82 score 0.99 or better, and all of them sit at 40 °C or 55 °C.](figures/landscape_hard.png){#fig-landscape}
-
-## Three ways to choose the next injection
+## Three strategies on equal terms
 
 All three strategies query the same table through the same interface with the
-same budget. They differ in what they read from each result.
+same budget. They differ in what they read from each try.
 
-| strategy | what it reads from each injection | what it knows beforehand |
-|---|---|---|
+| strategy | what it reads from each try | what it knows beforehand |
+|:------------|:--------------------------|:--------------------|
 | Random search | nothing | nothing |
-| Bayesian optimisation | the score | that nearby methods tend to score alike |
-| LLM search | the retention table (time and width of every peak, resolution between neighbours), the score and its two terms, and a log of all runs so far | a prompt describing the instrument, the scoring rule and textbook retention theory |
+| Bayesian optimisation (BO) | one number, the score | only that nearby settings tend to score alike |
+| LLM search | the whole result: every peak, every pair's resolution, both parts of the score, the log of earlier runs | the instrument, the score formula and retention theory |
 
 : What each search reads. {#tbl-searches}
 
 ::: {.callout-note}
 ## If you have not met Bayesian optimisation
 
-Bayesian optimisation fits a statistical model to the scores seen so far. For
-every untried method the model gives a predicted score and an uncertainty. The
-next experiment is the method with the best expected gain over the current
-best, which balances "looks good" against "nobody has looked here yet"
+BO fits a statistical model to the scores seen so far. For every untried
+method the model gives a predicted score and an uncertainty. The next
+experiment is the method with the best expected gain over the current best,
+which balances "looks good" against "nobody has looked here yet"
 [@jones1998efficient; @shahriari2016taking]. It is the standard tool for
-optimising expensive experiments and it is a strong baseline, not a straw man.
-Random search is the floor: a method has to beat it to be doing anything
-[@bergstra2012random].
+expensive experiments and a strong baseline. Random search is the floor that
+any method has to beat [@bergstra2012random].
 :::
+
+The LLM replaces BO's statistical model and its selection rule with reading
+and reasoning. One call is made per injection:
+
+1. The harness sends the system prompt, the log of all runs so far and the
+   latest result.
+2. The model returns the next method as JSON, with a short rationale.
+3. The harness rounds it to the nearest grid method, runs it against the table
+   and adds the result to the log.
+4. Repeat until 25 injections are spent.
+
+![One call per injection. The harness owns the budget, the grid and the log. The compound parameters, the optimum and every row the search has not paid for stay hidden from the model.](figures/harness.png){#fig-harness}
+
+There are three reasons to expect this to beat a score-only optimiser.
+
+- **It knows why a score is low.** A score of 0.6 could mean one overlapping
+  pair or a compound stuck on the column. BO cannot tell these apart. The LLM
+  reads which it is.
+- **It starts with a sensible first move.** Left to itself it opens with the
+  standard scouting gradient (5 % to 95 % organic in 10 min at 40 °C), not a
+  random method.
+- **Each step has a reason.** For example: the last peak came out after the
+  gradient had finished, so raise the final organic fraction.
 
 ::: {.callout-note}
 ## For the machine-learning reader: the details
 
-**Bayesian optimisation.** Gaussian process on the unit cube with an ARD
-Matérn-5/2 kernel, hyperparameters refit at every step under a lognormal prior
-on the lengthscales, expected improvement evaluated over every unqueried grid
-row (the candidate set is finite, so the acquisition is maximised exactly). The
+**BO.** Gaussian process on the unit cube with an ARD Matérn-5/2 kernel,
+hyperparameters refit at every step under a lognormal prior on the
+lengthscales, expected improvement evaluated over every unqueried grid row
+(the candidate set is finite, so the acquisition is maximised exactly). The
 first eight injections are seeded random rows, the same rows random search
 draws for that seed.
 
-**LLM search.** One chat call per injection on an append-only conversation. The
-model replies with strict JSON: the four method values and a one- or
-two-sentence rationale. The harness snaps the proposal to the nearest grid row,
-refuses a repeat without charging for it, queries the table and renders the
-result as text for the next turn. Peaks carry no identities, so the model
-cannot track a compound from one run to the next except by pattern. The model
-is `gpt-6-astra` on Azure OpenAI unless stated otherwise.
+**LLM search.** One chat completion per injection on an append-only
+conversation, with a strict JSON schema for the reply (the four method values
+and a rationale). A proposal that rounds to a method already run is refused
+and re-asked without spending budget. Peaks carry no identities, so the model
+can follow a compound from run to run only by pattern. The model is
+`gpt-6-astra` on Azure OpenAI unless stated otherwise.
 
-**Metric.** A campaign has *found* the optimum when its best score so far is
-within 1 % of the known optimum. I report the share of campaigns that have
-found it by injection 5, 10 and 25, and the median injection at which they
-did.
+**The comparison is unequal in information, on purpose.** That is the
+hypothesis under test: a result contains more than its score, and a search
+that can read the rest should need fewer experiments.
 :::
 
-The unequal information is not an oversight to be corrected. It is the
-hypothesis. A chromatogram contains far more than its score: which peaks are
-crowded, where in the run they sit, how they moved since the last injection. A
-chemist uses all of it. Bayesian optimisation, as normally applied, throws it
-away. The benchmark asks how much that costs, and whether a language model can
-use what is thrown away.
+## Warm-started runs
 
-## Result 1: fifty campaigns from a cold start
+The cleanest comparison gives all three searches the same information first
+and then watches what each does with it.
 
-Each search ran 50 campaigns on each generated mixture. Random search and
-Bayesian optimisation open with their eight random rows. The LLM opens however
-it likes, which in practice is a broad scouting gradient.
+BO always begins with eight random injections, because its model needs data
+before it can say anything. So every LLM campaign was started on those same
+eight injections. Their results were placed in its conversation as if it had
+proposed them, and it chose the remaining 17 itself. At injection 8 all three
+searches hold identical observations. From there random search keeps drawing,
+BO fits its model to eight scores, and the LLM reads eight peak tables.
 
-| mixture | search | found by injection 5 | by 10 | by 25 | median injections to find |
-|---|---|---:|---:|---:|---:|
-| easy | random | 28 % | 46 % | 80 % | 11.5 |
-| easy | Bayesian optimisation | 28 % | 62 % | 98 % | 9 |
-| easy | **LLM** | **100 %** | **100 %** | **100 %** | **1** |
-| medium | random | 2 % | 16 % | 42 % | not in 25 |
-| medium | Bayesian optimisation | 2 % | 20 % | 84 % | 16 |
-| medium | **LLM** | **30 %** | **100 %** | **100 %** | **6** |
-| hard | random | 2 % | 6 % | 8 % | not in 25 |
-| hard | Bayesian optimisation | 2 % | 12 % | 40 % | not in 25 |
-| hard | **LLM** | **100 %** | **100 %** | **100 %** | **4** |
+![Warm start. Mean best score so far, 50 campaigns per search and sample. Injections 1 to 8 are the same seeded random rows for all three searches, and the dotted line marks the hand-over. The legend gives the number of campaigns that reached the optimum.](figures/warm_start.png){#fig-warm}
 
-: Cold start, 50 campaigns per row. The median counts a campaign that never finds the optimum as later than the budget, so "not in 25" means fewer than half the campaigns found it. {#tbl-cold}
+| sample | random: found | BO: found | LLM: found | LLM's own injections to find, median (max) |
+|:---|---:|---:|---:|---:|
+| easy | 40 of 50 | 49 of 50 | 50 of 50 | 1 (2) |
+| medium | 21 of 50 | 42 of 50 | 50 of 50 | 3.5 (10) |
+| hard | 4 of 50 | 20 of 50 | 50 of 50 | 2 (7) |
 
-![Score against injection number, 50 campaigns per search and mixture. Solid lines with dots are the mean score of injection *n*, with a 95 % band. Dashed lines are the mean best score so far. Blue is random search, orange is Bayesian optimisation, green is the LLM. The two baselines coincide up to injection 8 (dotted vertical line) because they share the same random start.](figures/cold_start.png){#fig-cold}
+: Warm start. The last column counts only the injections the LLM chose itself. {#tbl-warm}
 
-Three things are worth reading off @fig-cold.
+The three curves in @fig-warm are one line up to injection 8 and split
+immediately after. The same eight observations carry BO to the optimum in
+40 % of hard-sample campaigns and the LLM in all of them. By injection 15 the
+LLM was at the optimum in 50, 41 and 50 campaigns of 50, and BO in 43, 24 and
+13.
 
-The green solid line sits near 1.0 from the first injection. The LLM's
-*individual* injections are good, not only its best one. In these 150 campaigns
-it never ran a truncated method.
-
-Bayesian optimisation works. Once its model takes over at injection 9, the
-score of its injections jumps and its best-so-far curve pulls away from random
-search. On the hard mixture it runs out of budget: in 60 % of campaigns, 17
-informed choices were not enough to locate 0.4 % of a four-dimensional space
-from scores alone.
-
-The easy mixture is too easy to tell us much. The standard scouting gradient
-(5 % to 95 % organic in 10 min at 40 °C) already scores 1.0, and the LLM opens
-with it.
+The eight rows were not a generous start. They already contained the optimum
+in only 19, 5 and 3 campaigns of 50, and 137 of them were truncated runs.
 
 A note on "50 of 50": it is an observed rate, not a proof of 100 %. The exact
 95 % confidence interval for 50 successes in 50 trials has a lower bound of
 93 %.
 
-## Result 2: the same eight observations
+## Cold-started runs: does the LLM need the warm start?
 
-The cold start leaves two things different between the LLM and Bayesian
-optimisation: what each reads, and where each starts. A fair objection is that
-the LLM wins on its opening move, a textbook scouting gradient, and not on
-anything it reads afterwards.
+The warm start exists for BO's benefit. The next question is whether the LLM
+needs it at all. So the LLM was run again from a blank page, choosing all 25
+injections itself. Random search and BO are unchanged and still share their
+eight random rows.
 
-So I removed that difference. Every LLM campaign was started on the same eight
-random injections that open the Bayesian optimisation campaign of the same
-seed. The eight results were placed in its conversation as if it had proposed
-them, and it chose the remaining 17 itself. At injection 8 all three searches
-hold identical observations. They differ only in what they make of them.
+![Cold start. The LLM search starts from its own scouting gradient at injection 1. Random search and BO still share the eight seeded rows (dotted line). 50 campaigns per search and sample.](figures/cold_start.png){#fig-cold}
 
-![Mean best score so far, 50 campaigns per search and mixture, with all three searches starting from the same eight random injections. The dotted line marks the hand-over. The legend gives the number of campaigns that reached the optimum.](figures/warm_start.png){#fig-warm}
+| sample | search | found by injection 5 | by 10 | by 25 | median injections to find |
+|:---|:---|---:|---:|---:|---:|
+| easy | random | 28 % | 46 % | 80 % | 11.5 |
+| easy | BO | 28 % | 62 % | 98 % | 9 |
+| easy | **LLM** | **100 %** | **100 %** | **100 %** | **1** |
+| medium | random | 2 % | 16 % | 42 % | not in 25 |
+| medium | BO | 2 % | 20 % | 84 % | 16 |
+| medium | **LLM** | **30 %** | **100 %** | **100 %** | **6** |
+| hard | random | 2 % | 6 % | 8 % | not in 25 |
+| hard | BO | 2 % | 12 % | 40 % | not in 25 |
+| hard | **LLM** | **100 %** | **100 %** | **100 %** | **4** |
 
-| mixture | random: found | Bayesian optimisation: found | LLM: found | LLM's own injections to find, median (max) |
-|---|---:|---:|---:|---:|
-| easy | 40 of 50 | 49 of 50 | 50 of 50 | 1 (2) |
-| medium | 21 of 50 | 42 of 50 | 50 of 50 | 3.5 (10) |
-| hard | 4 of 50 | 20 of 50 | 50 of 50 | 2 (7) |
+: Cold start, 50 campaigns per row. The median counts a campaign that never finds the optimum as later than the budget, so "not in 25" means fewer than half the campaigns found it. {#tbl-cold}
 
-: Warm start. All three searches share injections 1 to 8. The last column counts only the injections the LLM chose itself. {#tbl-warm}
+It does not need it. From a cold start the LLM reached the optimum at a median
+of injection 1, 6 and 4. From the warm start it was injection 9, 11.5 and 10.
+One scouting gradient of its own choosing tells it more than eight random
+methods do: on the hard sample its first injection already scores 0.93 on
+average, and in these 150 campaigns it never ran a truncated method.
 
-The same eight observations carry Bayesian optimisation to the optimum in 40 %
-of hard-mixture campaigns and the LLM in all of them. The eight random rows
-were a poor start, too. They already contained the optimum in only 19, 5 and 3
-campaigns of 50, and across the three mixtures 137 of them were truncated
-runs. The LLM needed more injections in total from this start (a median of 9,
-11.5 and 10) than from its own scouting gradient (1, 6 and 4). Eight random
-injections tell it less than one well-chosen one.
+The eight rows were not wasted on it either. After reading them, its first
+own proposal scored 0.997, 0.929 and 0.944 on the three samples, and on the
+medium and hard samples it needed about two fewer injections of its own than
+from a blank page. They were simply a bad trade: eight injections spent to
+save two.
 
-This is the comparison the rest of the study rests on. The advantage is in the
-reading, not in the opening.
+The easy sample is too easy to say much. The scouting gradient already scores
+1.0 there, and the LLM opens with it.
 
-## Result 3: real compounds
+## How the search traverses the landscape
 
-Generated mixtures only show that a search copes with the generator's idea of
-a mixture. The two real-compound mixtures are harder in every respect: 21 and
-22 compounds, a target of 11 and 15 methods out of 22 080, and a ceiling below
-1.0 because the chemistry does not allow a perfect separation inside the time
-window. Nothing about these compounds was ever in a prompt.
+The averages hide how differently the three searches move. @fig-walks draws
+one campaign of each on the hard sample.
 
-| mixture | random: mean best, found | Bayesian optimisation: mean best, found | LLM: mean best, found | LLM median injections to find |
-|---|---|---|---|---:|
-| BEH column (optimum 0.942) | 0.860, 0 of 10 | 0.920, 1 of 10 | 0.938, 10 of 10 | 6.5 |
-| SB column (optimum 0.945) | 0.841, 0 of 10 | 0.891, 1 of 10 | 0.944, 10 of 10 | 6 |
+![One campaign of each search on the hard sample (seed 0), drawn on two of the four variables: final organic fraction and gradient time. The background is the best score reachable at each position over the other two variables. Numbers are injections in order, the ring is the best injection and the star is the optimum.](figures/hard_walks.png){#fig-walks}
 
-: Real compounds, 10 campaigns per search. The best method on the grid scores 0.938 and 0.944, so the LLM campaigns all ended on it. {#tbl-real}
+Random search scatters over the whole box and ends at 0.881. BO scatters for
+eight injections, then homes in on the dark band and ends at 0.976. The LLM
+starts at the right-hand edge with its full-range scouting gradient and moves
+a step or two at a time inside the good region. It reaches 1.000 at injection
+4 and spends the rest of the budget looking for a shorter method with the
+same score.
 
-![Where one campaign of each search went on the BEH mixture, drawn on two of the four variables. Markers are injections, coloured by order and joined in sequence. The ring is the best injection, the star the optimum, and red-outlined triangles are truncated runs. Random search scatters, Bayesian optimisation homes in after its eight random starts, and the LLM starts at the right-hand edge with a full scouting gradient and walks down the ridge.](figures/real_walks.png){#fig-real-walks}
+## What the LLM was thinking
 
-![The BEH mixture over 10 campaigns per search. Left: every injection of one campaign. Middle: mean best score so far with the min-to-max band. Right: the same as regret, the distance from the optimum. The green band collapses to a line because all ten LLM campaigns end on the same method.](figures/real_search.png){#fig-real-search}
+Every proposal comes with a rationale, so the search can be read. These are
+the first nine injections of the campaign in @fig-walks, in the model's own
+words.
 
-The model returns a short rationale with every proposal, which makes the
-search readable. On the BEH mixture, its third injection came with this:
+| # | $\varphi_0$ → $\varphi_1$, $t_G$, $T$ | CRF | rationale |
+|--:|:-------------|-----:|:--------------------------------------------------|
+| 1 | 0.05 → 0.95, 10 min, 40 °C | 0.918 | Start with a broad scouting gradient to observe all 10 compounds, locate their elution window, and identify critical pairs. A moderate temperature leaves room to explore temperature-dependent selectivity in both directions. |
+| 2 | 0.05 → 0.95, 14 min, 40 °C | 0.978 | Change only gradient duration to measure how the two critical pairs respond to a shallower slope. The current last peak at 7.16 minutes leaves room to improve resolution while likely keeping all peaks within 10 minutes. |
+| 3 | 0.15 → 0.95, 14 min, 40 °C | 0.980 | The critical pair improved substantially with a shallower gradient. Raising phi0 narrows the gradient window at the same duration, further reducing the slope while trimming early low-organic time to help keep the last peak below 10 minutes. |
+| 4 | 0.15 → 0.95, 16 min, 40 °C | **1.000** | Lengthen the best gradient by one grid step to push the remaining critical pair toward R ≥ 1.5. The last peak is expected near 9.6 minutes, preserving the zero time penalty. |
+| 5 | 0.15 → 0.95, 16 min, 45 °C | 0.920 | Injection 4 reached the maximum CRF, so retain it as the benchmark. Raise temperature one step to seek a shorter fully resolved separation while measuring the critical pair's temperature sensitivity. |
+| 6 | 0.15 → 0.95, 14 min, 60 °C | 0.925 | Test whether higher temperature carries the critical pair through its apparent selectivity crossover and restores separation. The shorter gradient also tests a faster alternative, while injection 4 remains the maximum-score fallback. |
+| 7 | 0.15 → 0.95, 14 min, 55 °C | 0.970 | Step back from 60 °C to seek a temperature between the two observed selectivity bottlenecks. This may resolve the new close pair while preserving the improved separation of the original critical pair and a last peak below 8 minutes. |
+| 8 | 0.15 → 0.95, 16 min, 55 °C | 0.994 | Lengthen the 55 °C gradient one step to improve the remaining close pair, while checking that the reordered pair retains adequate resolution. The last peak should remain comfortably below 10 minutes, potentially matching the maximum score with faster elution than injection 4. |
+| 9 | 0.15 → 0.90, 16 min, 55 °C | **1.000** | Slightly narrow the gradient window to gain the small resolution increase needed for the R = 1.41 pair. The last peak elutes near 0.54 organic fraction, so this endpoint remains ample and should keep its retention below 10 minutes. |
 
-> Test a substantial temperature increase at the same gradient to probe
-> selectivity in the unresolved clusters, especially the late triplet.
+: The LLM search on the hard sample, seed 0, injections 1 to 9. {#tbl-rationale}
 
-It kept 60 °C, which is where the optimum is, and spent most of the remaining
-budget adjusting the solvent window. A scouting run first, then mostly one
-change at a time, each with a stated reason: that is how a person is taught to
-do this.
+This is how a person is taught to do it. Scout first. Change one thing and see
+which pairs respond. Bank the best method, then probe temperature for
+something faster.
+
+## Applying the search to real sets from the literature
+
+The three samples so far are random draws from a generator. I repeated the
+benchmark on 43 compounds measured on two reversed-phase columns, taken from
+the HPLC Simulator library [@boswell2013hplc], with the same prompt and no
+change to the code. Each compound's measured retention was fitted to the
+simulator's model and run through the same pipeline.
+
+| sample | source column / solvent | compounds | optimum CRF | grid methods within 1 % of it |
+|:---|:---|---:|---:|---:|
+| hplcsim_beh | Waters Acquity BEH C18 / acetonitrile | 21 | 0.942 | 11 of 22 080 |
+| hplcsim_sb | Agilent Zorbax SB-C18 / acetonitrile | 22 | 0.945 | 15 of 22 080 |
+| hard (for comparison) | generated | 10 | 1.000 | 82 of 22 080 |
+
+: The two measured-compound samples. Neither can reach 1.0: the chemistry does not allow a perfect separation inside the time window. {#tbl-real-sets}
+
+These are harder in every respect: twice the compounds, a target five to
+eight times smaller than the hard sample's, and a ceiling below 1.0.
+
+![The measured-compound samples, 10 campaigns per search. Solid lines with dots are the mean score of injection *n* with a 95 % band. Dashed lines are the mean best score so far. Blue is random search, orange is BO, green is the LLM.](figures/hplcsim_crf_over_runs.png){#fig-real}
+
+| sample | search | mean best | worst to best campaign | found | median injections to find |
+|:---|:---|---:|:---|---:|---:|
+| hplcsim_beh | random | 0.860 | 0.761 to 0.931 | 0 of 10 | – |
+| hplcsim_beh | BO | 0.920 | 0.890 to 0.938 | 1 of 10 | 19 |
+| hplcsim_beh | **LLM** | **0.938** | 0.938 to 0.938 | **10 of 10** | **6.5** |
+| hplcsim_sb | random | 0.841 | 0.787 to 0.915 | 0 of 10 | – |
+| hplcsim_sb | BO | 0.891 | 0.757 to 0.944 | 1 of 10 | 23 |
+| hplcsim_sb | **LLM** | **0.944** | 0.944 to 0.944 | **10 of 10** | **6** |
+
+: Measured-compound samples, 10 campaigns per row. "Injections" is the median injection at which the optimum was found, over the campaigns that found it. {#tbl-real}
+
+All ten LLM campaigns on each sample end on the same method, the best one on
+the grid. The spread is in how fast they get there, not in where they end.
 
 Two cautions. There are 10 campaigns per search here, not 50, so a one-in-ten
-event such as Bayesian optimisation's single success is measured coarsely. And
-these are real compounds seen through the simulator's model. The instrument is
-still simulated.
+event such as BO's single success is measured coarsely. And these are real
+compounds seen through the simulator's model. The instrument is still
+simulated.
 
-## Controls: is the result what it looks like?
+## The choice of LLM affects performance
 
-A language model with a prompt full of chromatography beating a generic
-optimiser is not surprising on its face. Four checks ask where the advantage
-actually comes from.
+Everything above used one model. @fig-models runs the same campaign, with the
+same harness and prompt, on a second one.
 
-### Is it the prompt?
+![One 25-injection campaign on the hard sample with two models. Dots are the score of each injection, the step line is the best so far, and red triangles are truncated runs.](figures/single_run_models.png){#fig-models}
 
-The prompt tells the model three things Bayesian optimisation is not told: the
-scoring formula, retention theory, and some rules of procedure. I ran five
-nested prompts on the hard mixture, 50 campaigns each: the full prompt, then
-one with the retention theory deleted, one with the procedural rules deleted,
-one with the scoring formula replaced by "higher is better", and a minimal
-prompt that keeps only the instrument, the method bounds and the answer
-format.
+`gpt-6-astra` is at the optimum by injection 4. `gpt-5.4` opens with a poor
+method, runs two truncated ones, and gets within 1 % of the optimum at
+injection 14.
 
-![Mean best score so far on the hard mixture for five versions of the prompt, with two models. The legend gives the number of campaigns that reached the optimum.](figures/prompt_study.png){#fig-prompt}
+Over 50 campaigns per sample, `gpt-5.4` found the optimum in 100 %, 80 % and
+100 % of campaigns on the easy, medium and hard samples, at a median of 3, 13
+and 10.5 injections against 1, 6 and 4. On the hard sample that is still far
+ahead of BO's 40 %. On the medium sample it is not: 80 % against 84 %.
 
-With `gpt-6-astra` every prompt reached the optimum in 50 of 50 campaigns,
-after a median of 4, 4, 3, 5 and 5 injections and never more than 9. Deleting
-the retention theory changed nothing measurable. Removing the scoring formula
-cost about one injection: without it the model opens with a 20-minute gradient
-instead of a 10-minute one, reads from the returned score that long runs are
-penalised, and shortens.
+## How much of the prompt actually matters
 
-The chemistry the search uses is the model's own, not the prompt's.
+The prompt tells the model three things BO is not told: the scoring formula,
+retention theory, and some rules of procedure. A fair suspicion is that the
+prompt is doing the work. So I ran five nested prompts on the hard sample, 50
+campaigns each, with both models: the full prompt, one with the retention
+theory deleted, one with the procedural rules deleted, one with the scoring
+formula replaced by "higher is better", and a minimal prompt that keeps only
+the instrument, the method bounds and the answer format.
 
-### Is it this one model?
+![Mean best score so far on the hard sample for five versions of the prompt, with two models. The legend gives the number of campaigns that reached the optimum.](figures/prompt_study.png){#fig-prompt}
 
-I repeated the whole benchmark with a second model, `gpt-5.4`, and changed
-nothing else. It found the optimum in 100 %, 80 % and 100 % of campaigns on the
-easy, medium and hard mixtures, at a median of 3, 13 and 10.5 injections
-against 1, 6 and 4. On the hard mixture that is still far ahead of Bayesian
-optimisation's 40 %. On the medium mixture it is not: 80 % against 84 %.
+**The prompt changes where the search starts, not where it ends.** With
+`gpt-6-astra` every prompt reached the optimum in 50 of 50 campaigns, after a
+median of 4, 4, 3, 5 and 5 injections. Deleting the retention theory changed
+nothing measurable. Removing the scoring formula cost about one injection:
+without it the model opens with a 20-minute gradient instead of a 10-minute
+one, reads from the returned score that long runs are penalised, and
+shortens.
 
-The model matters more than the prompt. Across the five prompts the median
-moved between 3 and 5 injections for `gpt-6-astra` and between 8 and 14 for
-`gpt-5.4`. No prompt brought the second model to the first one's count.
+The chemistry the search uses is the model's own, not the prompt's. And the
+prompt is a second-order effect next to the model: across the five prompts the
+median moved between 3 and 5 injections for `gpt-6-astra` and between 8 and
+14 for `gpt-5.4`.
 
-### Is it memorisation of three mixtures?
+## Adding noise to the simulated data
 
-After the prompt was frozen I generated three new mixtures from a different
-seed and ran all three searches on them, 50 campaigns each, with no change to
-prompt or code.
-
-| search | found (easy / medium / hard, of 50) | median injections, over campaigns that found it |
-|---|---:|---:|
-| random | 49 / 8 / 6 | 4 / 9.5 / 10 |
-| Bayesian optimisation | 48 / 30 / 45 | 4 / 17.5 / 16 |
-| LLM | 50 / 50 / 50 | 1 / 2 / 6 |
-
-: Three fresh mixtures, generated after the prompt was fixed. {#tbl-fresh}
-
-The ranking and the margins reproduce.
-
-### Does it need a smooth landscape?
-
-The simulated table is smooth: neighbouring methods give neighbouring scores,
+The simulated table is smooth. Neighbouring methods give neighbouring scores,
 and a search that reads the trend can follow it uphill. Real measurements are
 not like that. So I built two rougher copies of the hard table in which every
-injection is read with error. In the first, retention times are read with an
-error of about half a percent and peak widths with 5 %, roughly what a
-well-behaved instrument produces.
-The second uses four times those figures. The scores are recomputed from the
-perturbed peaks, and each search is scored on finding the maximum of the table
-it actually queried.
+injection is read with error. In `hard+noise`, retention times are read with
+an error of about half a percent and peak widths with 5 %, roughly what a
+well-behaved instrument produces. `hard+noise4x` uses four times those
+figures. Scores are recomputed from the perturbed peaks, and each search is
+scored on finding the maximum of the table it actually queried.
 
-![The hard table without noise (left), with four times instrument-level noise (middle), and the difference (right). Top row: the optimistic projection, in which the noise is almost invisible. Bottom row: a single slice where every cell is one method, which is what a search actually meets. White dots mark cells within 1 % of the maximum. The connected band of 18 good cells becomes 11 scattered ones.](figures/noise_landscape.png){#fig-noise-landscape}
+![The hard table without noise (left) and with four times instrument-level noise (right). Top: the best score over the other two variables, where the noise is almost invisible. Bottom: a single slice in which every cell is one method, which is what a search actually meets. White dots are cells within 1 % of the maximum. The connected band of 18 good cells becomes 11 scattered ones.](figures/noise_landscape.png){#fig-noise-landscape width=75%}
+
+![Mean best score so far on the three tables, 50 campaigns per search and table. Dotted lines are the smooth table, dashed lines the noisy one, solid lines the one with four times the noise.](figures/noise_comparison.png){#fig-noise-comparison width=75%}
 
 | search | found, of 50 (smooth / noise / 4× noise) | median injections, over campaigns that found it |
-|---|---:|---:|
+|:---|---:|---:|
 | random | 4 / 2 / 6 | 7 / 7 / 13.5 |
-| Bayesian optimisation | 20 / 19 / 26 | 14 / 15 / 15.5 |
+| BO | 20 / 19 / 26 | 14 / 15 / 15.5 |
 | LLM, `gpt-6-astra` | 50 / 50 / 50 | 4 / 5 / 8 |
 | LLM, `gpt-5.4` | 50 / 48 / 49 | 10.5 / 8 / 7 |
 
 : The hard table at three levels of roughness, 50 campaigns per cell. {#tbl-noise}
 
-![The four searches on the roughest table. Left: mean best score so far, with the band covering the middle half of campaigns. Middle: share of campaigns at the maximum. Right: the injection at which each campaign found it.](figures/noise_comparison.png){#fig-noise-comparison}
+The ranking holds. Roughness changes how long the last step takes, and only
+for `gpt-6-astra`: its median goes from 4 injections to 5 to 8. Its scouting
+runs still land on the plateau, but the methods around them no longer read
+alike, and it takes more tries to land on one that reads 1.0. At four times
+the noise the two models are level.
 
-The ranking holds. What roughness changes is how long the last step takes, and
-only for `gpt-6-astra`: its median goes from 4 injections to 5 to 8. Its
-scouting runs still land on the plateau, but the methods around them no longer
-read alike, and it takes more tries to land on one that reads 1.0. At four
-times the noise the two models are level.
+One caveat. The noise is drawn once per method, so this is a rougher table,
+not run-to-run variation. Whether a top-scoring method would score as well on
+a second injection is a question these tables cannot answer.
 
-One caveat matters here. The noise is drawn once per method, so this is a
-rougher table, not run-to-run variation. Whether a top-scoring method would
-score as well on a second injection is a different question, and these tables
-cannot answer it.
+## Can the LLM read the HPLC output file?
 
-## What it costs
+So far the model was handed a tidy peak table. An instrument does not produce
+one. It exports intensity against time, a few thousand lines of numbers, and
+something has to find the peaks in it first. Normally that is a
+signal-processing step written for the purpose.
 
-| search | compute per campaign |
-|---|---|
-| random | milliseconds |
-| Bayesian optimisation | about 10 s of CPU |
-| LLM | 25 API calls, about 290 000 prompt tokens, 3 to 5 min |
+This part of the study skips that step and puts the export straight into the
+prompt. The files are 113 measured runs of one oligolactide sample: one
+sample, 113 different gradient programs, with baseline drift, a system peak
+and ladders of oligomer peaks that overlap their neighbours. Three questions:
 
-: Cost of choosing 25 methods. {#tbl-cost}
+1. Is there a limit to the file that can go into the prompt?
+2. What does the model understand from the file?
+3. Can it pick peaks as `scipy` does?
 
-The LLM is by far the most expensive way to choose a method. Whether that
-matters depends on what the experiment costs. When one injection ties up an
-instrument for tens of minutes, a few minutes of API time over a whole campaign
-is small next to the injections saved. For a cheap objective the arithmetic
-goes the other way.
+### Is there a limit to the output file?
 
-## What this does not show
+Models read text in *tokens*, pieces a little shorter than a word, and each
+model has a ceiling on how many it accepts in one request. The limit is model
+dependent. For `gpt-6-astra` it is 922 000 input tokens. The largest export
+here is 66 932 tokens, so every file goes through whole. Stacking exports
+into one prompt, 28 files fit and 29 do not.
 
-- **It is a simulator.** Peaks are ideal Gaussians, retention follows the model
-  exactly, and the retention table lists two co-eluting compounds as two rows.
-  A real detector shows one fused peak, and the peaks have to be found in the
-  trace before anything can be read from them.
+![Left: the prompt size of each of the 113 exports, one file per call. All were accepted. Right: several exports stacked into one prompt, against the input limit.](figures/file_tokens.png){#fig-tokens}
+
+### What does the model understand from the file?
+
+The prompt was one line:
+
+> The text below is the output file of an HPLC run, exactly as the instrument
+> exported it. Tell me everything you can about the chromatogram.
+
+It read all 113 files without error and described them like a careful
+analyst. It correctly reported the layout, the number of samples, the time
+range, the sampling interval and the signal extremes. It listed peaks with
+their times, heights and widths, and discussed overlap, tailing, baseline
+drift and noise. And it left out the elution mode, the dead time and the
+identity of the sample, because the files do not contain them. This is the
+opening of its answer for one run:
+
+> This trace contains **several well-separated early peaks, a crowded group of
+> overlapping peaks around 10–14, one substantial later peak around 22.14, and
+> a strongly rising background with increasing noise toward the end**. [...]
+> The export has no headers or method metadata. I assume column 1 is time and
+> column 2 is detector response. **Minutes are plausible, but neither time
+> units nor detector units are established by the file.**
+
+The second half of that quote matters as much as the first. The model says
+what it cannot know.
+
+### Can it pick peaks as `scipy` does?
+
+`scipy` is the standard scientific library for Python, and its peak finder is
+the kind of conventional tool this job is normally given to. Both it and the
+model were given the same counting rule: a peak is a maximum at least 2 % as
+tall as the tallest peak in the file.
+
+| measure, over 113 exports | `gpt-6-astra` against `scipy` |
+|:---|---:|
+| `scipy`'s peaks that the model also found | 769 of 806 (95 %) |
+| model's peaks that `scipy` also found | 94 % |
+| files with exactly the same peak count | 58 % |
+| files with a count within one | 87 % |
+| matched peaks placed within one data point of `scipy`'s apex | 90 % |
+
+: Peak picking from the raw export. {#tbl-peaks}
+
+The two do not disagree at random. The largest gaps are on runs where peaks
+fuse. In one, the model reports three peaks that `scipy`'s rule drops. In
+another, `scipy` splits a broad late hump into about a dozen peaks where the
+model reports one.
+
+## Comparing models
+
+Two things in this study could be properties of one model: the efficiency of
+the search, and the reading of a raw file. I ran both tests on thirteen OpenAI
+models released between late 2024 and late 2026, and on a few from other
+vendors. Some models can be told how much to reason before answering. Open
+circles mark runs where I set that by hand to "medium". All others ran as
+deployed.
+
+![The LLM search on the hard sample, by model: 50 campaigns of 25 injections each, same prompt and seeds. Top: injections needed to find the optimum (median and quartiles, lower is better). Bottom: share of campaigns that found it within 10 injections (higher is better), with BO and random search as dashed lines.](figures/search_by_release.png){#fig-search-models}
+
+The search has improved quickly. The two oldest models needed a median of 15
+and 17 injections. Every OpenAI model from mid-2026 on needs 2 to 6. Even the
+oldest finds the optimum within 10 injections more often than BO does (34 %
+against 12 %).
+
+How much the model reasons matters as much as when it was released. `gpt-5.4`
+as deployed needs a median of 10.5 injections. The same model with reasoning
+set to medium needs 3, and finds the optimum within 10 injections in every
+campaign. `gpt-5.1` goes from 14 to 5 the same way.
+
+![Reading the raw export of all 113 runs, by model, scored against `scipy`'s peak table. Top: files where the peak count is exactly right. Middle: share of `scipy`'s peaks found at the right time. Bottom: how well the model's own score ranks the runs, against the true score (1.0 is perfect agreement).](figures/reading_by_release.png){#fig-reading-models}
+
+Reading the file has improved even more. The 2024 model found a third of the
+peaks, and its scores barely ranked the runs at all (rank agreement 0.11). The
+models from mid-2026 on find 88 % to 98 % of the peaks, with a rank agreement
+up to 0.96.
+Reasoning matters here too: `gpt-5.4` gets the peak count exactly right in 9 %
+of files as deployed and 62 % with reasoning set to medium.
+
+Three models from other vendors score highest on exact peak count, but they
+answered only 55, 86 and 66 of the 113 files, so their numbers are not
+comparable with the rest.
+
+## The cost of frontier models
+
+None of this is free. Choosing 25 methods costs random search milliseconds and
+BO about 10 seconds of CPU. An LLM campaign with `gpt-6-astra` is 25 API
+calls, about 290 000 prompt tokens and 3 to 5 minutes.
+
+Over a project it adds up. In November alone the API bill came to about
+€2,100, of which about €1,450 was `gpt-6-astra`.
+
+Whether that matters depends on what an experiment costs. When one injection
+ties up an instrument for tens of minutes, a few minutes of API time per
+campaign is small next to the injections saved. But it is a reason to find out
+whether local models work to a similar degree of efficiency.
+
+## To do next
+
+**Run it on an actual sample on an actual instrument**, and see whether the
+search efficiency measured here is observed in real life. Everything in this
+post has limits that only that experiment removes:
+
+- **It is a simulator.** Peaks are ideal, retention follows the model exactly,
+  and the search was given a peak table. The raw-file tests are a first step
+  towards real detector output, but they were not part of a search.
 - **The score saturates.** The optimum is exactly 1.0 on the generated
-  mixtures, so the target is a plateau and many methods tie for best.
-- **The grid is coarse.** Searches reach grid methods only. On the two real
-  mixtures the best grid method is 0.4 % and 0.1 % below the true optimum.
-- **Fewer repeats on real compounds.** 10 campaigns per search, against 50
-  elsewhere.
-- **Two models, one provider.** The gap between them is large, so results for
-  a third model should be measured, not assumed.
-- **The noise study is one mixture and one draw of the noise per level.**
+  samples, so the target is a plateau and many methods tie for best.
+- **Fewer repeats on measured compounds.** 10 campaigns per search, against
+  50 elsewhere.
+- **The noise study is one sample and one draw of the noise per level.**
 
-## What I take from it
-
-When an experiment returns more than a score, discarding the rest is
-expensive. On the hard mixture, the same eight observations took a
-score-only optimiser to the optimum in 40 % of campaigns and a reader of the
-full result in 100 %.
-
-The advantage did not come from the prompt. The obvious suspect was the
-chromatography written into it, and that was not it: the theory could be
-deleted, and so could the scoring formula. What could not be swapped without
-cost was the model.
-
-None of this says Bayesian optimisation is a poor optimiser. It did what a
-method that reads one number can do with 25 experiments in four dimensions.
-The result says something about information, not about Gaussian processes.
-
-The next step is away from the simulator's tidy retention table: raw detector
-traces, and then an instrument.
+**Try local models**, to see whether they reach similar efficiency at a
+fraction of the cost.
 
 ## Data and code
 
-Everything is in [gradient-llm](https://github.com/amyth-create/gradient-llm):
-the simulator, the method tables, the three searches, every campaign as a CSV
-and every LLM conversation as a transcript. The LLM numbers above can be
-rebuilt from the stored transcripts without an API call. LLM proposals are not
-deterministic, so a new campaign will not repeat a stored one injection for
-injection.
+Everything for the search benchmark is in
+[gradient-llm](https://github.com/amyth-create/gradient-llm): the simulator,
+the method tables, the three searches, every campaign as a CSV and every LLM
+conversation as a transcript. The LLM numbers can be rebuilt from the stored
+transcripts without an API call. LLM proposals are not deterministic, so a new
+campaign will not repeat a stored one injection for injection.
 
 [`data/campaign_summary.csv`](data/campaign_summary.csv) next to this post has
 one row per campaign of the cold-start comparison (450 rows) and reproduces
-@tbl-cold.
+@tbl-cold. The measured oligolactide exports are not public.
